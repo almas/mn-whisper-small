@@ -6,3 +6,4 @@ dist/
 web/models
 jstest/node_modules/
 *.onnx
+release/

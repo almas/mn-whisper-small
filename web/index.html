@@ -94,11 +94,11 @@ const $ = (id) => document.getElementById(id);
 const MODELS = await (await fetch("models/models.json")).json();   // written by scripts/export_onnx.py
 const PRESETS = {
   q4:  { label: "4-bit (smallest)", enc: "q4", dec: "q4" },
-  q8:  { label: "8-bit", enc: "quantized", dec: "quantized" },
-  mix: { label: "4-bit encoder + 8-bit decoder", enc: "q4", dec: "quantized" },
+  q8:  { label: "8-bit", enc: "q8", dec: "q8" },
+  mix: { label: "4-bit encoder + 8-bit decoder", enc: "q4", dec: "q8" },
   fp32:{ label: "fp32 (largest, reference)", enc: "fp32", dec: "fp32" },
 };
-const DTYPE_NAME = { q4: "q4", quantized: "q8", fp32: "fp32" };
+const DTYPE_NAME = { q4: "q4", q8: "q8", fp32: "fp32" };
 for (const m of MODELS) $("model").add(new Option(m.name, m.name));
 function fillDtypes() {
   const m = MODELS.find((x) => x.name === $("model").value);
@@ -106,13 +106,17 @@ function fillDtypes() {
   $("dtype").innerHTML = "";
   for (const [k, p] of Object.entries(PRESETS)) {
     const mb = (m.sizes[`encoder_model:${DTYPE_NAME[p.enc]}`] + m.sizes[`decoder_model_merged:${DTYPE_NAME[p.dec]}`]) / 2 ** 20;
+    if (!(mb > 0)) continue;   // this weight variant is not in the model folder
     $("dtype").add(new Option(`${p.label} · ${mb.toFixed(0)} MB`, k));
   }
-  $("dtype").value = keep && PRESETS[keep] ? keep : "mix";
+  const have = [...$("dtype").options].map((o) => o.value);
+  $("dtype").value = have.includes(keep) ? keep : have.includes("mix") ? "mix" : have[0];
 }
 $("model").onchange = fillDtypes; fillDtypes();
 const params = new URLSearchParams(location.search);
-for (const k of ["model", "device", "dtype"]) if (params.get(k)) $(k).value = params.get(k);
+for (const k of ["model", "device"]) if (params.get(k)) $(k).value = params.get(k);
+fillDtypes();
+if (params.get("dtype") && [...$("dtype").options].some((o) => o.value === params.get("dtype"))) $("dtype").value = params.get("dtype");
 
 const worker = new Worker("worker.js", { type: "module" });
 let ready = null, pending = new Map(), seq = 0, files = {};

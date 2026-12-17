@@ -21,7 +21,8 @@ With beam search 5 (PyTorch) mn-whisper-small reaches 11.0% (FLEURS) / 12.4% (CV
 ## Browser demo
 
 ```bash
-python web/serve.py          # http://127.0.0.1:8791  (needs dist/ with exported models, see below)
+python web/serve.py          # http://127.0.0.1:8791 ; web/models -> a folder of models with models.json
+                             # (dist/ from export_onnx.py, or release/browser/ from package_release.py)
 ```
 
 `web/index.html` is a minimal page: a text box with a microphone button (records, then
@@ -36,8 +37,11 @@ adapter there, so these are **WASM** numbers, 8 threads), 12 FLEURS clips, 119 s
 
 | model / weights | download | CER (12 clips) | RTF (processing ÷ audio) |
 |---|---|---|---|
-| small, q4 enc + q8 dec | 211 MB | 10.3% | 0.87 |
-| base, q4 enc + q8 dec | 68 MB | 13.1% | 0.38 |
+| small, q4 enc + q8 dec | 211 MB | 10.3% | 0.87 – 1.82 |
+| base, q4 enc + q8 dec | 68 MB | 13.1% | 0.38 – 0.61 |
+
+RTF ranges are repeated runs under different background load (and a hidden browser pane);
+the CER is identical between runs.
 
 The microphone path (MediaRecorder → decode → transcribe → insert into the text box) was
 checked by feeding a FLEURS clip through a stand-in `getUserMedia`; a real microphone and the
@@ -48,11 +52,33 @@ WASM; on phones without WebGPU, **mn-whisper-base** is the practical choice, whi
 better choice on desktops and on devices with WebGPU (not measured here: the test browser had no
 WebGPU adapter).
 
-## Weights
+## Weights (download)
 
-The trained checkpoints and ONNX exports are not in git (`exp/`, `dist/`). They will be
-attached to a release of this repository (or published on Hugging Face); until then, rebuild
-them with the commands under *Training*.
+Release [v1.0](https://github.com/almas/mn-whisper-small/releases/tag/v1.0) has the default
+browser weights (4-bit encoder + 8-bit decoder) with config and tokenizer, one archive per model:
+
+| asset | size (packed / unpacked) |
+|---|---|
+| [mn-whisper-small-browser-q4q8.tar.gz](https://github.com/almas/mn-whisper-small/releases/download/v1.0/mn-whisper-small-browser-q4q8.tar.gz) | 164.5 MB / 225.6 MB |
+| [mn-whisper-base-browser-q4q8.tar.gz](https://github.com/almas/mn-whisper-small/releases/download/v1.0/mn-whisper-base-browser-q4q8.tar.gz) | 52.7 MB / 75.8 MB |
+| [SHA256SUMS.txt](https://github.com/almas/mn-whisper-small/releases/download/v1.0/SHA256SUMS.txt) | checksums of every file |
+
+Each archive unpacks to the folder transformers.js loads:
+
+```
+mn-whisper-small/
+  config.json  generation_config.json  preprocessor_config.json
+  tokenizer.json  tokenizer_config.json  LICENSE
+  onnx/encoder_model_q4.onnx                 # dtype "q4"
+  onnx/decoder_model_merged_quantized.onnx   # dtype "q8"
+```
+
+Serve the parent folder (e.g. `https://example.org/models/`), set `env.remoteHost` to it and
+`env.remotePathTemplate = "{model}/"`, and load `"mn-whisper-small"` or `"mn-whisper-base"`
+with `dtype: { encoder_model: "q4", decoder_model_merged: "q8" }` (see `web/worker.js`).
+`scripts/package_release.py` builds these folders (plus a `models.json` for the demo page) from
+`dist/`. Other precisions (fp32/fp16/q8/q4 for both graphs) can be rebuilt with
+`scripts/export_onnx.py`.
 
 ## ONNX export and quantisation
 
@@ -74,16 +100,21 @@ decoder is 222 MB, ours 131 MB). Accuracy of each variant through transformers.j
 | small weights (encoder + decoder) | MB | CER | WER |
 |---|---|---|---|
 | fp32 + fp32 | 923 | 12.1% | 32.3% |
-| **q4 + q8 (default)** | **211** | **12.3%** | **33.0%** |
+| **q4 + q8 (default)** | **211** | **12.8%** | **34.3%** |
 | q8 + q8 | 236 | 13.5% | 36.2% |
 | q4 + q4 | 194 | 14.2% | 38.5% |
 
 | base weights (encoder + decoder) | MB | CER | WER |
 |---|---|---|---|
 | fp32 + fp32 | 277 | 15.2% | 39.9% |
-| **q4 + q8 (default)** | **68** | **16.0%** | **41.1%** |
+| **q4 + q8 (default)** | **68** | **16.4%** | **42.5%** |
 | q8 + q8 | 72 | 15.9% | 40.7% |
 | q4 + q4 | 75 | 18.9% | 50.3% |
+
+For base, q8 + q8 is slightly more accurate for 4 MB more; the release uses q4 + q8 for both
+models so one loader setting fits both. Note: transformers.js only accepts `"q8"` as the dtype
+name for the `_quantized` files; an unknown name such as `"quantized"` silently falls back to
+the device default (q8 in the browser, fp32 in Node).
 
 On top of the weights the browser downloads ~4 MB of tokenizer/config JSON once.
 Whisper-base without distillation (same data, plain cross-entropy) scored 16.8% / 18.0%
@@ -126,7 +157,7 @@ python scripts/train.py --base openai/whisper-small --out exp/small-v1 --bs 16 -
 python scripts/train.py --base openai/whisper-base --out exp/base-kd --bs 16 --accum 2 --lr 2e-5 --steps 5000 --kd-teacher exp/small-v1/best
 python scripts/eval_hf.py exp/small-v1/best                   # FLEURS + CV test
 python scripts/export_onnx.py exp/small-v1/best dist/mn-whisper-small
-node jstest/eval.mjs dist/mn-whisper-small quantized 100 q4    # (cd jstest && npm install) first
+node jstest/eval.mjs dist/mn-whisper-small q8 100 q4    # (cd jstest && npm install) first
 ```
 
 ## Existing Mongolian Whisper models (survey, Dec 2026)
@@ -153,7 +184,7 @@ CC0/CC-BY data with known provenance.
 | openai/whisper-small, whisper-base | MIT | yes | initial weights |
 | **mn-whisper-small / -base weights** | MIT | yes | — |
 | Common Voice 24.0 Mongolian (Mozilla) | CC0-1.0 | yes | training + CV test |
-| FLEURS mn_mn (Google) | CC-BY-4.0 | yes, with attribution | training (train/dev), evaluation (test), 12 demo clips in `web/samples/` |
+| FLEURS mn_mn (Google) | CC-BY-4.0 | yes, with attribution | training (train), validation (dev), evaluation (test), 12 demo clips in `web/samples/` (re-encoded to 16-bit PCM) |
 | BuzzASR/mongolian (teacher) | MIT | yes | filtering CV "other" clips only |
 | transformers.js, onnxruntime-web | Apache-2.0 / MIT | yes | browser runtime |
 
@@ -161,5 +192,14 @@ Not used: YODAS/YODAS2 Mongolian (CC-BY, but only ~4 h, mostly songs); VoxLingua
 other YouTube-derived sets (rights of the underlying videos unclear); MMS / Bible recordings
 (non-commercial); synthetic speech from the in-house TTS (its round-trip CER is still ~19%).
 
-FLEURS attribution: Conneau et al., *FLEURS: Few-shot Learning Evaluation of Universal
-Representations of Speech*, 2022, CC-BY-4.0.
+### FLEURS attribution (CC-BY-4.0)
+
+The mn-whisper weights were trained in part on, and the demo bundles 12 clips from, the Mongolian
+(`mn_mn`) portion of **FLEURS** by Google: A. Conneau, M. Ma, S. Khanuja, Y. Zhang, V. Axelrod,
+S. Dalmia, J. Riesa, C. Rivera, A. Bapna, *FLEURS: Few-shot Learning Evaluation of Universal
+Representations of Speech*, IEEE SLT 2022 ([arXiv:2205.12446](https://arxiv.org/abs/2205.12446)),
+dataset at <https://huggingface.co/datasets/google/fleurs>, licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The demo clips were converted from
+their original format to 16-bit PCM WAV; no other changes.
+
+Common Voice: Mozilla Common Voice 24.0, Mongolian, <https://commonvoice.mozilla.org>, CC0-1.0.
