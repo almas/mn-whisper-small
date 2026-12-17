@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mn-whisper-small · in-browser Mongolian speech recognition</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6b6b70; --line:#e3e3e8; --accent:#2457d6; --bg:#fafafa; --ok:#1d7a3a; --warn:#b3261e; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: var(--bg);
+         margin: 0; padding: 24px 16px 64px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  label { font-size: 13px; color: var(--muted); }
+  select, button { font: inherit; }
+  select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+  .field { position: relative; }
+  textarea { width: 100%; min-height: 120px; font: inherit; padding: 12px 52px 12px 12px; border: 1px solid var(--line);
+             border-radius: 10px; resize: vertical; }
+  .mic { position: absolute; right: 10px; top: 10px; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+         background: #fff; cursor: pointer; display: grid; place-items: center; }
+  .mic svg { width: 18px; height: 18px; fill: var(--fg); }
+  .mic.rec { background: var(--warn); border-color: var(--warn); }
+  .mic.rec svg { fill: #fff; }
+  .mic.busy { opacity: .5; cursor: progress; }
+  .status { font-size: 13px; color: var(--muted); min-height: 20px; margin-top: 6px; }
+  button.btn { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.btn.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+  th, td { text-align: left; padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .summary { font-weight: 600; margin-top: 8px; }
+  /* first-use download dialog */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; place-items: center; padding: 16px; }
+  .overlay.show { display: grid; }
+  .dialog { background: #fff; border-radius: 14px; padding: 20px; width: min(420px, 100%); box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+  .dialog h2 { font-size: 17px; margin: 0 0 6px; }
+  .dialog p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .bytes { font-size: 13px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>mn-whisper-small</h1>
+  <p class="sub">Монгол яриаг хөтөч дээрээ бичвэр болгох (кирилл). Everything runs on this device; audio never leaves the browser.</p>
+
+  <div class="card">
+    <div class="row">
+      <div><label>Model<br><select id="model"></select></label></div>
+      <div><label>Device<br><select id="device"><option value="auto">auto (WebGPU → WASM)</option><option value="wasm">WASM only</option></select></label></div>
+      <div><label>Weights<br><select id="dtype"></select></label></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="field">
+      <textarea id="text" placeholder="Микрофон дээр дарж ярина уу…"></textarea>
+      <button class="mic" id="mic" title="Дуугаар бичих" aria-label="Дуугаар бичих">
+        <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg>
+      </button>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><strong>Benchmark</strong> <span style="color:var(--muted);font-size:13px">FLEURS mn test clips (CC-BY 4.0)</span></div>
+      <button class="btn secondary" id="bench">Run benchmark</button>
+    </div>
+    <div class="summary" id="benchSummary"></div>
+    <table id="benchTable" hidden><thead><tr><th>#</th><th>reference / hypothesis</th><th class="num">CER</th><th class="num">audio</th><th class="num">RTF</th></tr></thead><tbody></tbody></table>
+  </div>
+</main>
+
+<div class="overlay" id="overlay" role="dialog" aria-modal="true">
+  <div class="dialog">
+    <h2>Яриа танигчийг татаж байна</h2>
+    <p>Анх удаа ашиглахад загварыг нэг удаа татна. Дараа нь хөтөчид хадгалагдаж, интернетгүй ч ажиллана.<br>
+       <span style="font-size:12px">Downloading the speech model once; it is cached in your browser afterwards.</span></p>
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="bytes" id="bytes">0 MB</div>
+  </div>
+</div>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const MODELS = await (await fetch("models/models.json")).json();   // written by scripts/export_onnx.py
+const PRESETS = {
+  q4:  { label: "4-bit (smallest)", enc: "q4", dec: "q4" },
+  q8:  { label: "8-bit", enc: "quantized", dec: "quantized" },
+  mix: { label: "4-bit encoder + 8-bit decoder", enc: "q4", dec: "quantized" },
+  fp32:{ label: "fp32 (largest, reference)", enc: "fp32", dec: "fp32" },
+};
+const DTYPE_NAME = { q4: "q4", quantized: "q8", fp32: "fp32" };
+for (const m of MODELS) $("model").add(new Option(m.name, m.name));
+function fillDtypes() {
+  const m = MODELS.find((x) => x.name === $("model").value);
+  const keep = $("dtype").value;
+  $("dtype").innerHTML = "";
+  for (const [k, p] of Object.entries(PRESETS)) {
+    const mb = (m.sizes[`encoder_model:${DTYPE_NAME[p.enc]}`] + m.sizes[`decoder_model_merged:${DTYPE_NAME[p.dec]}`]) / 2 ** 20;
+    $("dtype").add(new Option(`${p.label} · ${mb.toFixed(0)} MB`, k));
+  }
+  $("dtype").value = keep && PRESETS[keep] ? keep : "mix";
+}
+$("model").onchange = fillDtypes; fillDtypes();
+const params = new URLSearchParams(location.search);
+for (const k of ["model", "device", "dtype"]) if (params.get(k)) $(k).value = params.get(k);
+
+const worker = new Worker("worker.js", { type: "module" });
+let ready = null, pending = new Map(), seq = 0, files = {};
+worker.onmessage = ({ data }) => {
+  if (data.type === "progress") {
+    if (data.status === "initiate") files[data.file] = { loaded: 0, total: 0 };
+    if (data.status === "progress" && data.file) files[data.file] = { loaded: data.loaded, total: data.total };
+    if (data.status === "done" && files[data.file]) files[data.file].loaded = files[data.file].total;
+    const tot = Object.values(files).reduce((a, f) => a + (f.total || 0), 0);
+    const got = Object.values(files).reduce((a, f) => a + (f.loaded || 0), 0);
+    if (data.status === "progress") $("overlay").classList.add("show");   // only shown when bytes actually download
+    $("barFill").style.width = tot ? `${(100 * got / tot).toFixed(1)}%` : "0";
+    $("bytes").textContent = `${(got / 2 ** 20).toFixed(1)} / ${(tot / 2 ** 20).toFixed(1)} MB`;
+  } else if (data.type === "ready") {
+    $("overlay").classList.remove("show");
+    ready.resolve(data);
+  } else if (data.type === "error" && data.id === undefined) {
+    $("overlay").classList.remove("show"); ready.reject(new Error(data.message));
+  } else {
+    const p = pending.get(data.id); pending.delete(data.id);
+    data.type === "error" ? p.reject(new Error(data.message)) : p.resolve(data);
+  }
+};
+let loadInfo = null, loadedKey = null;
+async function ensureModel() {
+  const key = [$("model").value, $("device").value, $("dtype").value].join("|");
+  if (loadedKey === key) return loadInfo;
+  files = {};
+  const p = PRESETS[$("dtype").value];
+  const dt = { encoder_model: p.enc, decoder_model_merged: p.dec };
+  setStatus("Загвар ачаалж байна…");
+  const t0 = performance.now();
+  loadInfo = await new Promise((resolve, reject) => {
+    ready = { resolve, reject };
+    worker.postMessage({ type: "load", model: $("model").value, host: new URL("models/", location.href).href,
+                         dtype: { webgpu: dt, wasm: dt }, want: $("device").value });
+  });
+  loadInfo.loadMs = performance.now() - t0;
+  loadedKey = key;
+  setStatus(`Ready · ${loadInfo.device} · loaded in ${(loadInfo.loadMs / 1000).toFixed(1)} s`);
+  return loadInfo;
+}
+function transcribe(audio) {
+  const id = ++seq;
+  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ type: "transcribe", id, audio }, [audio.buffer]); });
+}
+function setStatus(s) { $("status").textContent = s; }
+async function decode16k(buf) {
+  const ctx = new OfflineAudioContext(1, 16000, 16000);
+  const ab = await ctx.decodeAudioData(buf);
+  if (ab.sampleRate === 16000 && ab.numberOfChannels === 1) return ab.getChannelData(0).slice();
+  const off = new OfflineAudioContext(1, Math.ceil(ab.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = ab; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0).slice();
+}
+
+// ---- microphone button -------------------------------------------------------
+let rec = null, chunks = [];
+$("mic").onclick = async () => {
+  if ($("mic").classList.contains("busy")) return;
+  if (rec) { rec.stop(); return; }
+  try {
+    const modelP = ensureModel();          // start the download while the user speaks
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    chunks = [];
+    rec = new MediaRecorder(stream);
+    rec.ondataavailable = (e) => chunks.push(e.data);
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      rec = null; $("mic").classList.remove("rec"); $("mic").classList.add("busy");
+      try {
+        const audio = await decode16k(await new Blob(chunks).arrayBuffer());
+        await modelP;
+        setStatus("Бичвэр болгож байна…");
+        const r = await transcribe(audio);
+        const ta = $("text");
+        ta.value = (ta.value && !/\s$/.test(ta.value) ? ta.value + " " : ta.value) + r.text;
+        setStatus(`${r.audioSec.toFixed(1)} s audio → ${(r.ms / 1000).toFixed(2)} s · RTF ${(r.ms / 1000 / r.audioSec).toFixed(2)} · ${r.device}`);
+      } catch (e) { setStatus("Error: " + e.message); }
+      $("mic").classList.remove("busy");
+    };
+    rec.start(); $("mic").classList.add("rec"); setStatus("Сонсож байна… (дахин дарж зогсооно)");
+  } catch (e) { setStatus("Error: " + e.message); rec = null; }
+};
+
+// ---- benchmark on bundled FLEURS clips -----------------------------------------
+const norm = (s) => s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}_\s]/gu, " ").replace(/\s+/g, " ").trim();
+function lev(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1)); p = t; } }
+  return d[b.length];
+}
+$("bench").onclick = async () => {
+  $("bench").disabled = true;
+  try {
+    const info = await ensureModel();
+    const samples = await (await fetch("samples/samples.json")).json();
+    const tb = $("benchTable").tBodies[0]; tb.innerHTML = ""; $("benchTable").hidden = false;
+    let ce = 0, cn = 0, aud = 0, ms = 0, first = null;
+    for (const [i, s] of samples.entries()) {
+      const audio = await decode16k(await (await fetch("samples/" + s.file)).arrayBuffer());
+      const r = await transcribe(audio);
+      if (i === 0) first = r.ms;   // includes shader compilation / warm-up
+      const R = [...norm(s.text)], H = [...norm(r.text)], e = lev(R, H);
+      ce += e; cn += R.length; if (i > 0) { aud += r.audioSec; ms += r.ms; }
+      tb.insertAdjacentHTML("beforeend", `<tr><td>${i + 1}</td><td>${s.text}<br><span style="color:var(--accent)">${r.text}</span></td>
+        <td class="num">${(100 * e / R.length).toFixed(1)}%</td><td class="num">${r.audioSec.toFixed(1)} s</td>
+        <td class="num">${(r.ms / 1000 / r.audioSec).toFixed(2)}</td></tr>`);
+      $("benchSummary").textContent = `${i + 1}/${samples.length} · CER ${(100 * ce / cn).toFixed(1)}%`;
+    }
+    const res = { model: $("model").value, dtype: $("dtype").value, device: info.device, loadSec: info.loadMs / 1000,
+                  n: samples.length, cer: 100 * ce / cn, rtf: ms / 1000 / aud, firstClipSec: first / 1000, ua: navigator.userAgent };
+    window.__bench = res;
+    $("benchSummary").textContent = `CER ${res.cer.toFixed(1)}% · RTF ${res.rtf.toFixed(3)} (excl. first clip) · ${res.device} · ${PRESETS[res.dtype].label}`;
+  } catch (e) { $("benchSummary").textContent = "Error: " + e.message; window.__bench = { error: e.message }; }
+  $("bench").disabled = false;
+};
+</script>
+</body>
+</html>

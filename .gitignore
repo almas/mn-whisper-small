@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+data/
+exp/
+dist/
+web/models
+jstest/node_modules/
+*.onnx

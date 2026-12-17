@@ -1,0 +1,14 @@
+{
+  "name": "jstest",
+  "version": "1.0.0",
+  "description": "Node check of exported ONNX models with transformers.js",
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "wavefile": "^11.0.0"
+  },
+  "private": true,
+  "type": "module"
+}
